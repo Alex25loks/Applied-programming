@@ -1,0 +1,308 @@
+# Подробное описание программы (отчёт) приведено в README в репозитории
+
+import tkinter as tk
+from tkinter import messagebox
+import random
+import json
+import os
+
+SETTINGS_FILE = "snake_settings.json"
+
+class SnakeGame:
+    def __init__(self, root):
+        self.root = root
+        self.root.title("Змейка")
+        self.settings = self.load_settings()
+        self.cell_size = 20
+        self.width = self.settings.get("width", 30)
+        self.height = self.settings.get("height", 20)
+        self.speed = self.settings.get("speed", 150)
+        self.running = False
+        self.paused = False
+        self.after_id = None
+        self.canvas = None
+        self.score_label = None
+        self.snake = []
+        self.direction = "Right"
+        self.next_direction = "Right"
+        self.food = None
+        self.score = 0
+        self.game_over_flag = False
+
+        self.menu_frame = tk.Frame(root)
+        self.game_frame = tk.Frame(root)
+        self.build_menu()
+        self.show_menu()
+
+    def load_settings(self):
+        try:
+            if os.path.exists(SETTINGS_FILE):
+                with open(SETTINGS_FILE, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                if isinstance(data, dict):
+                    return data
+        except Exception:
+            pass
+        return {"width": 30, "height": 20, "speed": 150}
+
+    def save_settings(self):
+        try:
+            with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
+                json.dump(self.settings, f)
+        except Exception:
+            pass
+
+    def build_menu(self):
+        title = tk.Label(self.menu_frame, text="Змейка", font=("Arial", 28, "bold"))
+        title.pack(pady=20)
+
+        btn_start = tk.Button(self.menu_frame, text="Начать игру", width=25, height=2, command=self.start_game)
+        btn_start.pack(pady=5)
+
+        btn_settings = tk.Button(self.menu_frame, text="Настройки", width=25, height=2, command=self.open_settings)
+        btn_settings.pack(pady=5)
+
+        btn_about = tk.Button(self.menu_frame, text="Об игре", width=25, height=2, command=self.show_about)
+        btn_about.pack(pady=5)
+
+        btn_exit = tk.Button(self.menu_frame, text="Выход", width=25, height=2, command=self.root.destroy)
+        btn_exit.pack(pady=5)
+
+        btn_help = tk.Button(self.menu_frame, text="Управление", width=25, height=2, command=self.show_controls)
+        btn_help.pack(pady=5)
+
+    def show_menu(self):
+        if self.game_frame.winfo_ismapped():
+            self.game_frame.pack_forget()
+        self.menu_frame.pack(fill="both", expand=True)
+
+    def open_settings(self):
+        try:
+            win = tk.Toplevel(self.root)
+            win.title("Настройки")
+            win.resizable(False, False)
+            win.transient(self.root)
+            win.grab_set()
+
+            tk.Label(win, text="Ширина поля (10-60):").grid(row=0, column=0, padx=10, pady=5, sticky="w")
+            w_entry = tk.Entry(win)
+            w_entry.insert(0, str(self.width))
+            w_entry.grid(row=0, column=1, padx=10, pady=5)
+
+            tk.Label(win, text="Высота поля (10-40):").grid(row=1, column=0, padx=10, pady=5, sticky="w")
+            h_entry = tk.Entry(win)
+            h_entry.insert(0, str(self.height))
+            h_entry.grid(row=1, column=1, padx=10, pady=5)
+
+            tk.Label(win, text="Скорость (мс, 50-500):").grid(row=2, column=0, padx=10, pady=5, sticky="w")
+            s_entry = tk.Entry(win)
+            s_entry.insert(0, str(self.speed))
+            s_entry.grid(row=2, column=1, padx=10, pady=5)
+
+            def apply():
+                try:
+                    w = int(w_entry.get())
+                    h = int(h_entry.get())
+                    s = int(s_entry.get())
+                    if not (10 <= w <= 60 and 10 <= h <= 40 and 50 <= s <= 500):
+                        messagebox.showwarning("Ошибка", "Значения вне допустимого диапазона.")
+                        return
+                    self.width = w
+                    self.height = h
+                    self.speed = s
+                    self.settings = {"width": w, "height": h, "speed": s}
+                    self.save_settings()
+                    win.destroy()
+                    messagebox.showinfo("Готово", "Настройки сохранены.")
+                except ValueError:
+                    messagebox.showerror("Ошибка", "Введите целые числа.")
+                except Exception as e:
+                    messagebox.showerror("Ошибка", str(e))
+
+            tk.Button(win, text="Применить", command=apply).grid(row=3, column=0, columnspan=2, pady=10)
+        except Exception as e:
+            messagebox.showerror("Ошибка", str(e))
+
+    def show_about(self):
+        messagebox.showinfo("Об игре", "Классическая игра «Змейка».\nСобирайте еду, не врезайтесь в стены и себя.")
+
+    def show_controls(self):
+        messagebox.showinfo("Управление", "Стрелки или WASD — движение.\nP — пауза.\nEsc — выход в меню.")
+
+    def start_game(self):
+        try:
+            self.menu_frame.pack_forget()
+            if self.game_frame.winfo_exists():
+                for w in self.game_frame.winfo_children():
+                    w.destroy()
+            self.game_frame.pack(fill="both", expand=True)
+            self.build_game()
+            self.reset_game()
+            self.running = True
+            self.paused = False
+            self.game_over_flag = False
+            self.root.bind("<KeyPress>", self.on_key)
+            self.tick()
+        except Exception as e:
+            messagebox.showerror("Ошибка", str(e))
+
+    def build_game(self):
+        self.cell_size = 20
+        canvas_w = self.width * self.cell_size
+        canvas_h = self.height * self.cell_size
+
+        top = tk.Frame(self.game_frame)
+        top.pack(fill="x")
+        self.score_label = tk.Label(top, text="Счёт: 0", font=("Arial", 14))
+        self.score_label.pack(side="left", padx=10)
+        tk.Button(top, text="Пауза", command=self.toggle_pause).pack(side="right", padx=5)
+        tk.Button(top, text="В меню", command=self.back_to_menu).pack(side="right", padx=5)
+
+        self.canvas = tk.Canvas(self.game_frame, width=canvas_w, height=canvas_h, bg="black", highlightthickness=0)
+        self.canvas.pack(pady=5)
+
+        self.root.resizable(False, False)
+
+    def reset_game(self):
+        self.snake = [(5, 10), (4, 10), (3, 10)]
+        self.direction = "Right"
+        self.next_direction = "Right"
+        self.score = 0
+        if self.score_label:
+            self.score_label.config(text="Счёт: 0")
+        self.place_food()
+        self.draw()
+
+    def place_food(self):
+        try:
+            occupied = set(self.snake)
+            free = [(x, y) for x in range(self.width) for y in range(self.height) if (x, y) not in occupied]
+            if free:
+                self.food = random.choice(free)
+            else:
+                self.food = None
+        except Exception:
+            self.food = None
+
+    def draw(self):
+        try:
+            if not self.canvas or not self.canvas.winfo_exists():
+                return
+            self.canvas.delete("all")
+            cs = self.cell_size
+            for i, (x, y) in enumerate(self.snake):
+                color = "green" if i == 0 else "lime"
+                self.canvas.create_rectangle(x * cs, y * cs, (x + 1) * cs, (y + 1) * cs, fill=color, outline="")
+            if self.food:
+                fx, fy = self.food
+                self.canvas.create_oval(fx * cs, fy * cs, (fx + 1) * cs, (fy + 1) * cs, fill="red", outline="")
+            if self.paused and not self.game_over_flag:
+                self.canvas.create_text(self.width * cs // 2, self.height * cs // 2, text="ПАУЗА", fill="white", font=("Arial", 24, "bold"))
+            if self.game_over_flag:
+                self.canvas.create_text(self.width * cs // 2, self.height * cs // 2, text="ИГРА ОКОНЧЕНА", fill="red", font=("Arial", 22, "bold"))
+        except Exception as e:
+            self.handle_error(e)
+
+    def toggle_pause(self):
+        if self.game_over_flag:
+            return
+        self.paused = not self.paused
+        self.draw()
+
+    def on_key(self, event):
+        try:
+            key = event.keysym
+            if key == "Escape":
+                self.back_to_menu()
+                return
+            if key in ("p", "P", "з", "З"):
+                self.toggle_pause()
+                return
+            mapping = {
+                "Up": "Up", "Down": "Down", "Left": "Left", "Right": "Right",
+                "w": "Up", "s": "Down", "a": "Left", "d": "Right",
+                "ц": "Up", "ы": "Down", "ф": "Left", "в": "Right",
+            }
+            if key in mapping:
+                nd = mapping[key]
+                if (self.direction == "Up" and nd == "Down") or (self.direction == "Down" and nd == "Up"):
+                    return
+                if (self.direction == "Left" and nd == "Right") or (self.direction == "Right" and nd == "Left"):
+                    return
+                self.next_direction = nd
+        except Exception as e:
+            self.handle_error(e)
+
+    def tick(self):
+        try:
+            if not self.running:
+                return
+            if self.paused or self.game_over_flag:
+                self.after_id = self.root.after(self.speed, self.tick)
+                return
+            self.direction = self.next_direction
+            head_x, head_y = self.snake[0]
+            dx, dy = {"Up": (0, -1), "Down": (0, 1), "Left": (-1, 0), "Right": (1, 0)}[self.direction]
+            new_head = (head_x + dx, head_y + dy)
+
+            if not (0 <= new_head[0] < self.width and 0 <= new_head[1] < self.height):
+                self.game_over()
+                return
+            if new_head in self.snake and new_head != self.snake[-1]:
+                self.game_over()
+                return
+
+            self.snake.insert(0, new_head)
+            if new_head == self.food:
+                self.score += 10
+                if self.score_label:
+                    self.score_label.config(text=f"Счёт: {self.score}")
+                self.place_food()
+            else:
+                self.snake.pop()
+
+            self.draw()
+            self.after_id = self.root.after(self.speed, self.tick)
+        except Exception as e:
+            self.handle_error(e)
+
+    def game_over(self):
+        self.game_over_flag = True
+        self.running = False
+        self.draw()
+        messagebox.showinfo("Игра окончена", f"Ваш счёт: {self.score}")
+    def back_to_menu(self):
+        try:
+            self.running = False
+            self.paused = False
+            if self.after_id:
+                try:
+                    self.root.after_cancel(self.after_id)
+                except Exception:
+                    pass
+                self.after_id = None
+            self.root.unbind("<KeyPress>")
+            self.show_menu()
+        except Exception as e:
+            self.handle_error(e)
+
+    def handle_error(self, e):
+        try:
+            messagebox.showerror("Ошибка", f"Произошла ошибка: {e}")
+        except Exception:
+            pass
+
+def main():
+    try:
+        root = tk.Tk()
+        root.geometry("640x520")
+        app = SnakeGame(root)
+        root.mainloop()
+    except Exception as e:
+        try:
+            messagebox.showerror("Критическая ошибка", str(e))
+        except Exception:
+            print(e)
+
+if __name__ == "__main__":
+    main()
